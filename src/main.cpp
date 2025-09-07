@@ -1,14 +1,19 @@
 #include <glad/gl.h>
 
+#include <chrono>
 #include <cstring>
 #include <fstream>
 #include <iostream>
 #include <memory>
+#include <system_error>
 #include <vector>
+
+#include "SPH.h"
 #define GLFW_INCLUDE_NONE
 #include <GLFW/glfw3.h>
 
 #include "Circle.h"
+#include "Kernels.h"
 #include "imgui/imgui.h"
 #include "imgui/imgui_impl_glfw.h"
 #include "imgui/imgui_impl_opengl3.h"
@@ -59,18 +64,37 @@ ImGuiIO& imguiSetup(GLFWwindow* window) {
     return io;
 }
 
-int main() {
-    glfwSetErrorCallback(error_callback);
+void renderImGui(ImGuiIO& io, float* gravity) {
+    ImGui_ImplOpenGL3_NewFrame();
+    ImGui_ImplGlfw_NewFrame();
+    ImGui::NewFrame();
 
-    if (glfwInit() == GLFW_FALSE) {
-        std::cerr << "Failed to init GLFW!\n";
-        exit(1);
+    // 2. Show a simple window that we create ourselves. We use a Begin/End
+    // pair to create a named window.
+    {
+        ImGui::Begin("Control Panel");  // Create a window called "Hello,
+                                        // world!" and append into it.
+
+        ImGui::SliderFloat(
+            "float", gravity, -0.1f,
+            0.0f);  // Edit 1 float using a slider from 0.0f to 1.0f
+        ImGui::SameLine();
+
+        ImGui::Text("Application average %.3f ms/frame (%.1f FPS)",
+                    1000.0f / io.Framerate, io.Framerate);
+        ImGui::End();
     }
 
-    GLFWwindow* window = glfwCreateWindow(1280, 1280, "Renderer", NULL, NULL);
-
-    glfwSetKeyCallback(window, key_callback);
-    glfwMakeContextCurrent(window);
+    ImGui::Render();
+    ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+    if (io.ConfigFlags & ImGuiConfigFlags_ViewportsEnable) {
+        GLFWwindow* backup_current_context = glfwGetCurrentContext();
+        ImGui::UpdatePlatformWindows();
+        ImGui::RenderPlatformWindowsDefault();
+        glfwMakeContextCurrent(backup_current_context);
+    }
+}
+void setupGL() {
     gladLoadGL(glfwGetProcAddress);
 
     glEnable(GL_DEBUG_OUTPUT);
@@ -79,6 +103,24 @@ int main() {
 
     glDepthFunc(GL_LESS);
     glEnable(GL_DEPTH_TEST);
+}
+
+int main() {
+    glfwSetErrorCallback(error_callback);
+
+    if (glfwInit() == GLFW_FALSE) {
+        std::cerr << "Failed to init GLFW!\n";
+        exit(1);
+    }
+    glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
+    glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
+
+    GLFWwindow* window = glfwCreateWindow(1280, 1280, "Renderer", NULL, NULL);
+
+    glfwSetKeyCallback(window, key_callback);
+    glfwMakeContextCurrent(window);
+
+    setupGL();
 
     std::vector<Circle> vec;
     for (int i = 0; i < 10; i++) {
@@ -88,7 +130,6 @@ int main() {
             vec.push_back(Circle(x, y, 0.01));
         }
     }
-    Circle testCircle(0.0, 0.0, 0.01);
     float velocity = 0;
 
     glfwSwapInterval(1);
@@ -98,6 +139,11 @@ int main() {
 
     ImVec4 clear_color = ImVec4(0.45f, 0.55f, 0.60f, 1.00f);
     bool show_demo_window = true, show_another_window = false;
+
+    Solver solver(0.001, -10, 1, 0.2, 0.9f);
+
+    std::chrono::steady_clock::time_point lastTime =
+        std::chrono::steady_clock::now();
     while (!glfwWindowShouldClose(window)) {
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
@@ -107,73 +153,34 @@ int main() {
             continue;
         }
 
-        // Start the Dear ImGui frame
-        ImGui_ImplOpenGL3_NewFrame();
-        ImGui_ImplGlfw_NewFrame();
-        ImGui::NewFrame();
+        renderImGui(io, &gravity);
+        std::chrono::steady_clock::time_point currentTime =
+            std::chrono::steady_clock::now();
+        std::chrono::duration<float> delta_time = currentTime - lastTime;
+        float dt = 2 * delta_time.count();
 
-        // 2. Show a simple window that we create ourselves. We use a Begin/End
-        // pair to create a named window.
-        {
-            static float f = 0.0f;
-            static int counter = 0;
+        solver.updateDensities(vec);
+        for (int i = 0; i < vec.size(); i++) {
+            Circle* p = &vec.at(i);
+            glm::vec2 a = solver.solveAcceleration(*p, vec);
+            // std::cout << glm::length(a) << "\n";
+            p->velocity += a * dt;
+            glm::vec2 offset = p->velocity * dt;
+            // std::cout << offset.x << ", " << offset.y << "\n";
+            // p.move(offset);
+            p->move(offset);
 
-            ImGui::Begin("Hello, world!");  // Create a window called "Hello,
-                                            // world!" and append into it.
-
-            ImGui::Text(
-                "This is some useful text.");  // Display some text (you can use
-                                               // a format strings too)
-            ImGui::Checkbox("Demo Window",
-                            &show_demo_window);  // Edit bools storing our
-                                                 // window open/close state
-            ImGui::Checkbox("Another Window", &show_another_window);
-
-            ImGui::SliderFloat(
-                "float", &f, 0.0f,
-                1.0f);  // Edit 1 float using a slider from 0.0f to 1.0f
-            ImGui::ColorEdit3(
-                "clear color",
-                (float*)&clear_color);  // Edit 3 floats representing a color
-
-            if (ImGui::Button(
-                    "Button"))  // Buttons return true when clicked (most
-                                // widgets return true when edited/activated)
-                counter++;
-            ImGui::SameLine();
-            ImGui::Text("counter = %d", counter);
-
-            ImGui::Text("Application average %.3f ms/frame (%.1f FPS)",
-                        1000.0f / io.Framerate, io.Framerate);
-            ImGui::End();
         }
-        if (testCircle.y < -1.0) {
-            velocity *= -1;
-        }
-        velocity += gravity;
-        testCircle.move(0.0, velocity);
 
-        testCircle.render();
-        // for (auto circle : vec) {
-        //     circle.render();
-        // }
-
-        ImGui::Render();
-        ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
-        if (io.ConfigFlags & ImGuiConfigFlags_ViewportsEnable)
-        {
-            GLFWwindow* backup_current_context = glfwGetCurrentContext();
-            ImGui::UpdatePlatformWindows();
-            ImGui::RenderPlatformWindowsDefault();
-            glfwMakeContextCurrent(backup_current_context);
+        for (auto circle : vec) {
+            circle.render();
         }
 
         glfwSwapBuffers(window);
+        lastTime = currentTime;
     }
 
     cleanup(vec);
-    testCircle.cleanup();
-
     glfwDestroyWindow(window);
     return 0;
 }
